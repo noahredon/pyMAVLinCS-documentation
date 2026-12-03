@@ -4,9 +4,10 @@ pyMAVLinCS package
 Module contents
 ---------------
 
-.. automodule:: pyMAVLinCS
+.. autoclass:: pyMAVLinCS.MAVLinCS
    :members:
-   :show-inheritance:
+   :inherited-members:
+   :special-members: __init__
    :undoc-members:
 
 Submodules
