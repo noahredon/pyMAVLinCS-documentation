@@ -45,3 +45,28 @@ language = 'en'
 
 html_theme = 'sphinx_rtd_theme'
 html_static_path = ['_static']
+
+
+def _italicize_return_types(app, doctree, docname):
+    """Render values inside 'Return type:' fields in italics (matching parameter types)."""
+    from docutils import nodes
+
+    for field in doctree.findall(nodes.field):
+        field_name = field.next_node(nodes.field_name)
+        field_body = field.next_node(nodes.field_body)
+        if field_name is None or field_body is None:
+            continue
+        if field_name.astext().strip() != "Return type":
+            continue
+        for para in field_body.findall(nodes.paragraph):
+            if len(para.children) == 1 and isinstance(para.children[0], nodes.emphasis):
+                continue
+            em = nodes.emphasis()
+            for child in list(para.children):
+                para.remove(child)
+                em.append(child)
+            para.append(em)
+
+
+def setup(app):
+    app.connect("doctree-resolved", _italicize_return_types)

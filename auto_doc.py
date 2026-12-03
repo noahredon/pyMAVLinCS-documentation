@@ -21,22 +21,15 @@ from __future__ import annotations
 import argparse
 import ast
 from contextlib import contextmanager
+import inspect
 import os
 from pathlib import Path
 import re
 import subprocess
 import sys
-import textwrap
 
 BLOCK_KEYWORDS = ("Args:", "Returns:", "Raises:", "Note:", "Notes:", "Examples:")
-
-TARGET_MODULE_FILES = (
-    "__init__.py",
-    "mavecstra.py",
-    "mavtypes.py",
-    "mission_control_code.py",
-    "setup_logger.py",
-)
+SECTION_HEADERS = BLOCK_KEYWORDS + ("Yields:", "Attributes:")
 
 
 def merge_class_and_init_docstrings(source_code: str) -> str:
@@ -62,21 +55,21 @@ def merge_class_and_init_docstrings(source_code: str) -> str:
         if init_doc is None:
             continue
 
+        clean_init = inspect.cleandoc(init_doc)
         if not class_doc:
-            new_doc = init_doc.strip()
+            new_doc = clean_init
         else:
-            class_main = textwrap.dedent(class_doc).rstrip()
-            init_lines = textwrap.dedent(init_doc).splitlines()
+            class_main = inspect.cleandoc(class_doc).rstrip()
+            init_lines = clean_init.splitlines()
 
             start_copy = False
             blocks_to_add = []
             for line in init_lines:
-                stripped = line.lstrip()
                 if not start_copy:
-                    if any(stripped.startswith(k) for k in BLOCK_KEYWORDS):
+                    if any(line.startswith(k) for k in BLOCK_KEYWORDS):
                         start_copy = True
                 if start_copy:
-                    blocks_to_add.append(line[4:] if line.startswith("    ") else line)
+                    blocks_to_add.append(line)
 
             blocks_text = "\n".join(blocks_to_add).rstrip()
             new_doc = (class_main + "\n\n" + blocks_text).strip() if blocks_text else class_main.strip()
@@ -86,36 +79,27 @@ def merge_class_and_init_docstrings(source_code: str) -> str:
                 and isinstance(node.body[0].value, ast.Constant)
                 and isinstance(node.body[0].value.value, str)):
             first_stmt = node.body[0]
-            doc_lineno = first_stmt.lineno - 1 + n_insert
-            doc_col = first_stmt.col_offset
-            indent = " " * doc_col
-            old_doc_lines = first_stmt.value.value.splitlines()
+            doc_start = first_stmt.lineno - 1 + n_insert
+            doc_end = first_stmt.end_lineno + n_insert
+            indent = " " * first_stmt.col_offset
 
-            new_doc_lines = [indent + '"""'] + [indent + l for l in new_doc.splitlines()] + [indent + '"""']
-            corrected_lines = []
-            for line in new_doc_lines:
-                stripped_line = line.lstrip()
-                actual_indent = len(line) - len(stripped_line)
-                if actual_indent > len(indent):
-                    line = line[4:]
-                corrected_lines.append(line)
-
-            lines[doc_lineno : doc_lineno + len(old_doc_lines)] = corrected_lines
-            n_insert += len(corrected_lines) - len(old_doc_lines)
+            new_doc_lines = (
+                [indent + '"""']
+                + [(indent + l if l else "") for l in new_doc.splitlines()]
+                + [indent + '"""']
+            )
+            lines[doc_start:doc_end] = new_doc_lines
+            n_insert += len(new_doc_lines) - (doc_end - doc_start)
         else:
             class_line = lines[node.lineno - 1 + n_insert]
             indent = re.match(r"^(\s*)", class_line).group(1) + "    "
-            new_doc_lines = [indent + '"""'] + [indent + l for l in new_doc.splitlines()] + [indent + '"""']
-            corrected_lines = []
-            for line in new_doc_lines:
-                stripped_line = line.lstrip()
-                actual_indent = len(line) - len(stripped_line)
-                if actual_indent > len(indent):
-                    line = line[8:]
-                corrected_lines.append(line)
-
-            lines[node.lineno + n_insert : node.lineno + n_insert] = corrected_lines
-            n_insert += len(corrected_lines)
+            new_doc_lines = (
+                [indent + '"""']
+                + [(indent + l if l else "") for l in new_doc.splitlines()]
+                + [indent + '"""']
+            )
+            lines[node.lineno + n_insert : node.lineno + n_insert] = new_doc_lines
+            n_insert += len(new_doc_lines)
 
     return "\n".join(lines)
 
@@ -130,7 +114,6 @@ def format_returns_block(source_code: str) -> str:
     in_returns_block = False
 
     pattern = re.compile(r"^(\s*)- (\S+) \((.+?)\): (.+)")
-    section_pattern = re.compile(r"^\s*(\w+):")
 
     for line in lines:
         stripped = line.strip()
@@ -140,7 +123,10 @@ def format_returns_block(source_code: str) -> str:
             transformed_lines.append(line)
             continue
 
-        if in_returns_block and section_pattern.match(stripped):
+        if in_returns_block and (
+            any(stripped.startswith(h) for h in SECTION_HEADERS if h != "Returns:")
+            or stripped.startswith(('"""', "'''"))
+        ):
             in_returns_block = False
 
         if in_returns_block:
@@ -271,8 +257,7 @@ def main() -> int:
         package_dir = find_package_directory(args.source_dir)
         print(f"[+] Located pyMAVLinCS package at: {package_dir}")
 
-        target_files = [package_dir / filename for filename in TARGET_MODULE_FILES]
-        existing_files = [f for f in target_files if f.is_file()]
+        existing_files = sorted(package_dir.glob("*.py"))
 
         if not existing_files:
             print(f"[ERROR] No target Python files found in {package_dir}", file=sys.stderr)
